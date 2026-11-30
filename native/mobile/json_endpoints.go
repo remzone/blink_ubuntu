@@ -6,10 +6,16 @@ import (
 	"errors"
 	"net"
 	"strings"
+
+	"github.com/remzone/blink-android/native/share"
 )
 
 // Resolve remote dial endpoints before installing TUN; keep original TLS names.
 func prepareJSONEndpoints(raw []byte) ([]byte, error) {
+	return prepareJSONEndpointsWith(raw, resolveEndpoint)
+}
+
+func prepareJSONEndpointsWith(raw []byte, resolve func(string) (string, error)) ([]byte, error) {
 	var c map[string]any
 	if json.Unmarshal(raw, &c) != nil {
 		return nil, errors.New("invalid JSON")
@@ -45,12 +51,8 @@ func prepareJSONEndpoints(raw []byte) ([]byte, error) {
 		}
 		for _, server := range endpoints {
 			host, _ := server["address"].(string)
-			if host == "" || net.ParseIP(host) != nil {
+			if host == "" {
 				continue
-			}
-			ip, e := resolveEndpoint(host)
-			if e != nil {
-				return nil, e
 			}
 			if stream != nil {
 				tlsSettings, _ := stream["tlsSettings"].(map[string]any)
@@ -60,9 +62,33 @@ func prepareJSONEndpoints(raw []byte) ([]byte, error) {
 				}
 				if tlsSettings != nil {
 					if name, _ := tlsSettings["serverName"].(string); name == "" {
-						tlsSettings["serverName"] = host
+						name = host
+						if network == "ws" || network == "websocket" {
+							ws, _ := stream["wsSettings"].(map[string]any)
+							wsHost, _ := ws["host"].(string)
+							if wsHost == "" {
+								headers, _ := ws["headers"].(map[string]any)
+								for key, value := range headers {
+									if strings.EqualFold(key, "host") {
+										wsHost, _ = value.(string)
+										break
+									}
+								}
+							}
+							if wsName := share.WebSocketTLSName(wsHost); wsName != "" {
+								name = wsName
+							}
+						}
+						tlsSettings["serverName"] = name
 					}
 				}
+			}
+			if net.ParseIP(host) != nil {
+				continue
+			}
+			ip, e := resolve(host)
+			if e != nil {
+				return nil, e
 			}
 			server["address"] = ip
 		}
@@ -77,7 +103,7 @@ func prepareJSONEndpoints(raw []byte) ([]byte, error) {
 						if e != nil {
 							return nil, errors.New("invalid peer endpoint")
 						}
-						ip, e := resolveEndpoint(strings.Trim(host, "[]"))
+						ip, e := resolve(strings.Trim(host, "[]"))
 						if e != nil {
 							return nil, e
 						}

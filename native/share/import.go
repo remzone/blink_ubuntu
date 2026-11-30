@@ -68,6 +68,9 @@ func ParseSingle(source string) (out *conf.OutboundDetourConfig, err error) {
 		return nil, errors.New("path must be a query parameter")
 	}
 	allowed := map[string]bool{}
+	for _, key := range []string{"x-durev-fixed", "x-durev-type"} {
+		allowed[key] = true
+	}
 	for _, k := range strings.Fields("type security encryption sni fp pbk sid pqv spx ech pcs vcn alpn flow host path mode headerType mtu tti authority serviceName obfs obfs-password mport ports hop-interval up down insecure allowInsecure extra fm cs support-x25519mlkem768 seed plugin x_padding_bytes mux muxConcurrency concurrency x-durev-block x-durev-prio x-durev-sni-change") {
 		allowed[k] = true
 	}
@@ -80,8 +83,13 @@ func ParseSingle(source string) (out *conf.OutboundDetourConfig, err error) {
 			return nil, errors.New("unknown or duplicate option")
 		}
 	}
-	if u.Scheme != "hy2" && u.Scheme != "hysteria2" && (q.Has("insecure") || q.Has("allowInsecure")) {
-		return nil, errors.New("insecure TLS unsupported")
+	if u.Scheme != "hy2" && u.Scheme != "hysteria2" {
+		for _, key := range []string{"insecure", "allowInsecure"} {
+			value := strings.ToLower(q.Get(key))
+			if value != "" && value != "0" && value != "false" {
+				return nil, errors.New("insecure TLS unsupported")
+			}
+		}
 	}
 	for _, key := range []string{"extra", "fm"} {
 		if q.Has(key) && !uniqueJSON([]byte(q.Get(key))) {
@@ -230,6 +238,11 @@ func ParseSingle(source string) (out *conf.OutboundDetourConfig, err error) {
 		if t := out.StreamSetting.TLSSettings; t != nil {
 			if t.AllowInsecure {
 				return nil, errors.New("TLS verification required")
+			}
+			if ws := out.StreamSetting.WSSettings; ws != nil && q.Get("sni") == "" {
+				if host := WebSocketTLSName(ws.Host); host != "" {
+					t.ServerName = host
+				}
 			}
 			if t.ServerName == "" {
 				t.ServerName = u.Hostname()

@@ -21,12 +21,13 @@ import (
 const Limit = 1048576
 
 type Profile struct {
-	ID       string          `json:"id"`
-	Name     string          `json:"name"`
-	Kind     string          `json:"kind"`
-	Raw      json.RawMessage `json:"raw"`
-	Feed     string          `json:"feed,omitempty"`
-	Revision int64           `json:"revision,omitempty"`
+	ExpiresAt int64           `json:"expires_at,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	Raw       json.RawMessage `json:"raw"`
+	Feed      string          `json:"feed,omitempty"`
+	Revision  int64           `json:"revision,omitempty"`
 }
 type ImportResult struct {
 	Profiles []Profile         `json:"profiles"`
@@ -64,6 +65,9 @@ func Import(data string, now time.Time) (ImportResult, error) {
 	result := ImportResult{Rejected: imported.Rejected, Notice: imported.Notice}
 	for _, p := range imported.Profiles {
 		b, _ := json.Marshal(p)
+		if p.Kind == "telegram" {
+			b, _ = json.Marshal(p.Source)
+		}
 		entry := Profile{Name: p.Name, Kind: p.Kind, Raw: b}
 		identify(&entry)
 		result.Profiles = append(result.Profiles, entry)
@@ -75,13 +79,14 @@ var profileID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 var uuidPattern = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 
 type subscription struct {
-	Schema      string                `json:"schema"`
-	Revision    int64                 `json:"revision"`
-	Issued      int64                 `json:"issued_at"`
-	Expires     int64                 `json:"expires_at"`
-	Routing     *mobile.RoutingPolicy `json:"routing"`
-	VPNProfiles []string              `json:"vpn_profiles"`
-	Profiles    []struct {
+	Schema          string                `json:"schema"`
+	Revision        int64                 `json:"revision"`
+	Issued          int64                 `json:"issued_at"`
+	Expires         int64                 `json:"expires_at"`
+	Routing         *mobile.RoutingPolicy `json:"routing"`
+	VPNProfiles     []string              `json:"vpn_profiles"`
+	TelegramProxies []string              `json:"telegram_proxies"`
+	Profiles        []struct {
 		ID        string `json:"id"`
 		Name      string `json:"name"`
 		Backend   string `json:"backend"`
@@ -124,6 +129,9 @@ func importVokop(data string, now time.Time) (ImportResult, error) {
 		if err := s.Routing.Validate(); err != nil {
 			return ImportResult{}, bad
 		}
+	}
+	if len(s.TelegramProxies)+len(s.VPNProfiles) > 128 {
+		return ImportResult{}, bad
 	}
 	if s.Schema == "vokop.subscription.v3" && (s.Routing == nil || s.Routing.Mode != "selected") {
 		return ImportResult{}, bad
@@ -198,14 +206,37 @@ func importVokop(data string, now time.Time) (ImportResult, error) {
 		result.Profiles = append(result.Profiles, entry)
 	}
 	for _, source := range s.VPNProfiles {
+		if strings.HasPrefix(source, "tg://proxy?") {
+			s.TelegramProxies = append(s.TelegramProxies, source)
+			continue
+		}
 		r, err := Import(source, now)
 		if err != nil {
-			return ImportResult{}, bad
+			result.Rejected = append(result.Rejected, json.RawMessage(`{"reason":"unsupported linked VPN profile"}`))
+			continue
 		}
 		for _, p := range r.Profiles {
 			p.Revision = s.Revision
+			if p.Kind == "telegram" {
+				p.ExpiresAt = s.Expires
+			}
 			result.Profiles = append(result.Profiles, p)
 		}
+	}
+	for _, raw := range s.TelegramProxies {
+		link, err := mobile.NormalizeTelegramProxy(raw)
+		if err != nil {
+			continue
+		}
+		u, _ := url.Parse(link)
+		params := u.Query()
+		encoded, _ := json.Marshal(link)
+		entry := Profile{
+			Name: "Telegram · " + net.JoinHostPort(strings.Trim(params.Get("server"), "[]"), params.Get("port")),
+			Kind: "telegram", Raw: encoded, Revision: s.Revision, ExpiresAt: s.Expires,
+		}
+		identify(&entry)
+		result.Profiles = append(result.Profiles, entry)
 	}
 	return result, nil
 }
@@ -279,6 +310,7 @@ func (p Profile) Network() (addresses, dns, routes []string, mtu int, err error)
 	return p2.Addresses, p2.DNS, p2.Routes, p2.MTU, nil
 }
 func NormalizeURL(input string) (string, error) {
+	input = mobile.SubscriptionPaste(input)
 	s := strings.TrimSpace(input)
 	if strings.HasPrefix(s, "[") {
 		if i := strings.Index(s, "]("); i >= 0 && strings.HasSuffix(s, ")") {

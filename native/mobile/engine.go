@@ -48,6 +48,7 @@ var protection struct {
 
 // Engine runs in the VPN service process. Its input must be fed in packet order.
 type Engine struct {
+	cascade     *cascadeEngine
 	txBytes     atomic.Uint64
 	vkTransport *vkturn.Client
 	expiry      *time.Timer
@@ -131,7 +132,9 @@ func Start(profileJSON string, sink PacketWriter, protector Protector) (*Engine,
 	if err != nil {
 		return nil, err
 	}
-	return startConfig(raw, sink, protector)
+	return startExclusive(func() (*Engine, error) {
+		return startConfig(raw, sink, protector)
+	})
 }
 func startConfig(raw []byte, sink PacketWriter, protector Protector) (*Engine, error) {
 	return startConfigOptions(raw, sink, protector, packetOptions{})
@@ -212,6 +215,12 @@ func startConfigOptions(raw []byte, sink PacketWriter, protector Protector, opt 
 }
 
 func (e *Engine) Input(packet []byte) error {
+	if e.cascade != nil {
+		if route := e.cascade.connected(); route != nil {
+			return route.Input(packet)
+		}
+		return nil
+	}
 	if len(packet) < 20 || len(packet) > 65535 {
 		return errors.New("invalid packet size")
 	}
@@ -230,6 +239,11 @@ func (e *Engine) Input(packet []byte) error {
 	return nil
 }
 func (e *Engine) Stop() {
+	if e.cascade != nil {
+		e.cascade.cancel()
+		<-e.cascade.done
+		return
+	}
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	e.mu.Lock()
@@ -264,6 +278,12 @@ func (e *Engine) Stop() {
 
 // StatsJSON contains counters only; profiles and credentials never cross this API.
 func (e *Engine) StatsJSON() string {
+	if e.cascade != nil {
+		if route := e.cascade.connected(); route != nil {
+			return route.StatsJSON()
+		}
+		return `{"tx":0,"rx":0}`
+	}
 	e.mu.Lock()
 	rx := uint64(0)
 	if e.adapter != nil {

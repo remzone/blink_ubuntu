@@ -127,7 +127,7 @@ class Blink:
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1)
         self.action_buttons = []
-        for i, (label, fn) in enumerate((("+  Добавить", self.paste), ("Из файла", self.import_file), ("Обновить", self.refresh), ("Удалить", self.remove))):
+        for i, (label, fn) in enumerate((("+  Добавить", self.paste), ("Из файла", self.import_file), ("Обновить", self.refresh), ("Удалить", self.remove), ("Telegram-прокси", self.show_telegram_proxies))):
             button = ttk.Button(grid, text=label, style="Blink.TButton", command=fn)
             button.grid(row=i//2, column=i%2, sticky="ew", padx=(0, 5) if i%2 == 0 else (5, 0), pady=5)
             self.action_buttons.append(button)
@@ -200,7 +200,7 @@ class Blink:
     def filter_profiles(self):
         previous = self.selected_id()
         query = self.search.get().casefold().strip()
-        self.filtered = [p for p in self.profiles if (p["kind"] in ("vk", "turn")) == (self.route.get() == "vk") and query in (p["name"] + " " + p["kind"]).casefold()]
+        self.filtered = [p for p in self.profiles if p["kind"] != "telegram" and (p["kind"] in ("vk", "turn")) == (self.route.get() == "vk") and query in (p["name"] + " " + p["kind"]).casefold()]
         self.combo["values"] = [p["name"] + "  ·  " + ("turn" if p["kind"] == "vk" else p["kind"]) for p in self.filtered]
         index = next((i for i, p in enumerate(self.filtered) if p["id"] == previous), 0)
         if self.filtered:
@@ -214,6 +214,32 @@ class Blink:
     def selected_id(self):
         i = self.combo.current()
         return self.filtered[i]["id"] if 0 <= i < len(self.filtered) else None
+
+    def show_telegram_proxies(self):
+        proxies = [profile for profile in self.profiles if profile["kind"] == "telegram"]
+        if not proxies:
+            self.notice.set("В подписках нет доступных Telegram-прокси.")
+            return
+        window = tk.Toplevel(self.root)
+        window.title("Telegram-прокси")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=16)
+        frame.pack(fill="both", expand=True)
+        chooser = ttk.Combobox(frame, state="readonly", values=[profile["name"] for profile in proxies])
+        chooser.current(0)
+        chooser.pack(fill="x", pady=(0, 8))
+        ttk.Button(frame, text="Скопировать ссылку",
+                   command=lambda: self.copy_telegram_proxy(proxies[chooser.current()]["id"], window)
+                   ).pack(fill="x")
+
+    def copy_telegram_proxy(self, profile_id, window):
+        def job():
+            profile = self.invoke(["export", profile_id])
+            if profile.get("kind") == "telegram":
+                self.events.put(("telegram_clipboard", profile["raw"]))
+        if not self.busy:
+            window.destroy()
+            self.worker(job)
 
     def import_data(self, args, data=None):
         def job():
@@ -439,6 +465,10 @@ class Blink:
                     if not any(p["kind"] not in ("vk", "turn") for p in value) and any(p["kind"] in ("vk", "turn") for p in value):
                         self.route.set("vk")
                     self.filter_profiles()
+                elif kind == "telegram_clipboard":
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(value)
+                    self.notice.set("Ссылка Telegram-прокси скопирована.")
                 elif kind == "notice":
                     self.notice.set(value)
                 elif kind == "idle":

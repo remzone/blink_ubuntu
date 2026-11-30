@@ -60,6 +60,17 @@ func importProfile(source string) (ImportedProfile, error) {
 	if len(source) == 0 || len(source) > 1048576 {
 		return p, errors.New("profile exceeds size limit")
 	}
+	if strings.HasPrefix(source, "tg://proxy?") {
+		link, err := NormalizeTelegramProxy(source)
+		if err != nil {
+			return p, err
+		}
+		u, _ := url.Parse(link)
+		q := u.Query()
+		p.Kind, p.Source = "telegram", link
+		p.Name = "Telegram · " + net.JoinHostPort(strings.Trim(q.Get("server"), "[]"), q.Get("port"))
+		return p, nil
+	}
 	if strings.HasPrefix(source, "tuic://") || strings.HasPrefix(source, "hysteria://") {
 		if _, e := parseQUIC(source); e != nil {
 			return p, e
@@ -72,6 +83,15 @@ func importProfile(source string) (ImportedProfile, error) {
 		return p, nil
 	}
 	if strings.HasPrefix(source, "{") {
+		if profileSchema(source) == cascadeSchema {
+			config, err := parseCascade(source)
+			if err != nil {
+				return p, err
+			}
+			p.Kind = "cascade"
+			p.Name = safeProfileName(config.Name, "Blink Cascade")
+			return p, nil
+		}
 		if _, _, e := prepareXrayJSON(source); e != nil {
 			return p, e
 		}
@@ -188,7 +208,9 @@ func ImportProfiles(source string) (string, error) {
 		} else {
 			if u, err := url.Parse(line); err == nil {
 				q := u.Query()
-				providerHints = providerHints || q.Has("x-durev-block") || q.Has("x-durev-prio") || q.Has("x-durev-sni-change") || (q.Has("concurrency") && !q.Has("mux"))
+				providerHints = providerHints || q.Has("x-durev-block") || q.Has("x-durev-prio") ||
+					q.Has("x-durev-sni-change") || q.Has("x-durev-fixed") || q.Has("x-durev-type") ||
+					(q.Has("concurrency") && !q.Has("mux"))
 			}
 			profiles = append(profiles, p)
 		}
@@ -217,19 +239,33 @@ func decodeImported(raw string) (ImportedProfile, error) {
 
 // StartProfile connects directly, without VK/TURN credentials or CAPTCHA.
 func StartProfile(raw string, sink PacketWriter, protector Protector) (*Engine, error) {
-	return startProfileRouting(raw, nil, sink, protector)
+	return startExclusive(func() (*Engine, error) {
+		return startProfileRouting(raw, nil, sink, protector)
+	})
 }
 func StartProfileRouted(raw, policyJSON string, sink PacketWriter, protector Protector) (*Engine, error) {
 	policy, e := decodeRouting(policyJSON)
 	if e != nil {
 		return nil, e
 	}
-	return startProfileRouting(raw, policy, sink, protector)
+	return startExclusive(func() (*Engine, error) {
+		return startProfileRouting(raw, policy, sink, protector)
+	})
 }
 func startProfileRouting(raw string, policy *RoutingPolicy, sink PacketWriter, protector Protector) (*Engine, error) {
+	return startProfileWithResolver(raw, policy, sink, protector, resolveEndpoint)
+}
+
+func startProfileWithResolver(raw string, policy *RoutingPolicy, sink PacketWriter, protector Protector, resolve func(string) (string, error)) (*Engine, error) {
 	p, e := decodeImported(raw)
 	if e != nil {
 		return nil, e
+	}
+	if p.Kind == "cascade" {
+		return startCascade(p, policy, sink, protector)
+	}
+	if p.Kind == "telegram" {
+		return nil, errors.New("open this MTProto proxy in Telegram")
 	}
 	if p.Kind == "tuic" || p.Kind == "hysteria1" {
 		if policy != nil {
@@ -242,7 +278,7 @@ func startProfileRouting(raw string, policy *RoutingPolicy, sink PacketWriter, p
 		if e != nil {
 			return nil, e
 		}
-		raw, e = prepareJSONEndpoints(raw)
+		raw, e = prepareJSONEndpointsWith(raw, resolve)
 		if e != nil {
 			return nil, e
 		}
@@ -269,7 +305,7 @@ func startProfileRouting(raw string, policy *RoutingPolicy, sink PacketWriter, p
 	if host == "" {
 		return nil, errors.New("missing proxy endpoint")
 	}
-	ip, e := resolveEndpoint(host)
+	ip, e := resolve(host)
 	if e != nil {
 		return nil, e
 	}

@@ -38,6 +38,12 @@ type VKProfile struct {
 // StartVK uses the same KCP/smux/TURN wire protocol as the pinned server.
 // Engine start is not evidence of transport readiness; inspect Status.
 func StartVK(profileJSON string, sink PacketWriter, protector Protector) (*Engine, error) {
+	return startExclusive(func() (*Engine, error) {
+		return startVK(profileJSON, sink, protector)
+	})
+}
+
+func startVK(profileJSON string, sink PacketWriter, protector Protector) (*Engine, error) {
 	if len(profileJSON) > 1572864 || sink == nil || protector == nil {
 		return nil, errors.New("invalid VK profile")
 	}
@@ -132,6 +138,9 @@ func StartVK(profileJSON string, sink PacketWriter, protector Protector) (*Engin
 }
 
 func (e *Engine) Status() string {
+	if e.cascade != nil {
+		return e.cascade.status()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stack == nil {

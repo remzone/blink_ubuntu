@@ -62,6 +62,9 @@ func run(args []string) error {
 			out := []summary{}
 			for _, p := range s.Profiles {
 				kind := p.Kind
+				if kind == "telegram" && p.ExpiresAt > 0 && p.ExpiresAt <= time.Now().Unix() {
+					continue
+				}
 				if kind == "vk" {
 					kind = "turn"
 				}
@@ -76,6 +79,9 @@ func run(args []string) error {
 		return app.WithStore(app.ConfigDir(), func(s *app.Store) error {
 			for _, p := range s.Profiles {
 				if p.ID == args[1] {
+					if p.Kind == "telegram" && p.ExpiresAt > 0 && p.ExpiresAt <= time.Now().Unix() {
+						return errors.New("прокси недоступен, обновите подписку")
+					}
 					return json.NewEncoder(os.Stdout).Encode(p)
 				}
 			}
@@ -223,6 +229,9 @@ func connect(id string) error {
 		return errors.New("профиль не найден")
 	}); e != nil {
 		return e
+	}
+	if profile.Kind == "telegram" {
+		return errors.New("откройте ссылку этого прокси в Telegram")
 	}
 	if e := profile.Validate(); e != nil {
 		return e
@@ -489,8 +498,12 @@ func session() (result error) {
 		if state == "stopped" {
 			return errors.New("VPN-ядро остановлено")
 		}
-		if !ready && state != "captcha_required" && time.Since(start) > 45*time.Second {
-			return errors.New("транспорт не готов за 45 секунд")
+		timeout := 45 * time.Second
+		if p.Kind == "cascade" {
+			timeout = 140 * time.Second
+		}
+		if !ready && state != "captcha_required" && time.Since(start) > timeout {
+			return errors.New("истекло время подключения транспорта")
 		}
 		select {
 		case <-ctx.Done():
