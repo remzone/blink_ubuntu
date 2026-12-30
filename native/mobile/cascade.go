@@ -24,7 +24,7 @@ import (
 
 const cascadeSchema = "blink.cascade.v1"
 const cascadeSchemaV2 = "blink.cascade.v2"
-const cascadeCapabilities = "v1,v2,direct,vk_turn,vk_video,rtc,yandex_disk,wbstream,telemost"
+const cascadeCapabilities = "v1,v2,direct,vk_turn,vk_turn_wg,vk_video,rtc,yandex_disk,wbstream,telemost"
 
 var channelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
 var conferenceURL = map[string]*regexp.Regexp{
@@ -156,8 +156,7 @@ func parseCascade(raw string) (cascadeProfile, error) {
 			var p VKProfile
 			if len(step.Source) != 0 || step.RoomURL != "" || step.Key != "" || step.Transport != "" ||
 				decodeVKStep(step.Profile, &p) != nil || !validUUID(p.UUID) ||
-				p.ExpiresAt < 1 || p.ExpiresAt > 253402300799 || p.Mode == "direct" ||
-				(p.Backend != "" && p.Backend != "vless") || (p.Protocol != "" && p.Protocol != "kcp") {
+				p.ExpiresAt < 1 || p.ExpiresAt > 253402300799 || p.Mode == "direct" || !validCascadeVK(p, v2) {
 				return c, errors.New("invalid cascade VK TURN step")
 			}
 		case "vk_video", "rtc", "wbstream", "telemost":
@@ -185,6 +184,17 @@ func parseCascade(raw string) (cascadeProfile, error) {
 		}
 	}
 	return c, nil
+}
+
+func validCascadeVK(p VKProfile, v2 bool) bool {
+	if p.Backend == "wireguard" {
+		if !v2 || (p.Protocol != "srtp" && p.Protocol != "dtls" && p.Protocol != "wrap") {
+			return false
+		}
+		_, err := vkWireGuardConfig(p.WireGuard, "127.0.0.1:1")
+		return err == nil
+	}
+	return (p.Backend == "" || p.Backend == "vless") && (p.Protocol == "" || p.Protocol == "kcp") && p.WireGuard == ""
 }
 
 func decodeVKStep(raw []byte, p *VKProfile) error {
@@ -375,7 +385,7 @@ func startCascadeStep(ctx, attempt context.Context, dns string, step cascadeStep
 		p.Routing = policy
 		p.ManualCaptcha = false
 		raw, _ := json.Marshal(p)
-		e, err := startVK(string(raw), sink, protector)
+		e, err := startVKEngine(string(raw), sink, protector, true)
 		return e, nil, err
 	case "vk_video", "rtc", "wbstream", "telemost":
 		return startCascadeRTC(ctx, attempt, dns, step, policy, sink, protector)

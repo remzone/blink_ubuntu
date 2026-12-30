@@ -44,6 +44,12 @@ func StartVK(profileJSON string, sink PacketWriter, protector Protector) (*Engin
 }
 
 func startVK(profileJSON string, sink PacketWriter, protector Protector) (*Engine, error) {
+	return startVKEngine(profileJSON, sink, protector, false)
+}
+
+// Cascade probes require an explicit proxy outbound even in full VPN mode.
+// Keep the original WireGuard packet backend for ordinary full VPN profiles.
+func startVKEngine(profileJSON string, sink PacketWriter, protector Protector, cascade bool) (*Engine, error) {
 	if len(profileJSON) > 1572864 || sink == nil || protector == nil {
 		return nil, errors.New("invalid VK profile")
 	}
@@ -113,7 +119,7 @@ func startVK(profileJSON string, sink PacketWriter, protector Protector) (*Engin
 			_ = transport.Close()
 			return nil, parseErr
 		}
-		if p.Routing != nil {
+		if p.Routing != nil || cascade {
 			e, err = routedWireGuard(profile, p.Routing, sink, protector)
 		} else {
 			e, err = startWireGuard(profile, sink, protector)

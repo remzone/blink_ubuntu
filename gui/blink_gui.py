@@ -131,6 +131,9 @@ class Blink:
             button = ttk.Button(grid, text=label, style="Blink.TButton", command=fn)
             button.grid(row=i//2, column=i%2, sticky="ew", padx=(0, 5) if i%2 == 0 else (5, 0), pady=5)
             self.action_buttons.append(button)
+        self.speed_pending = False
+        self.speed_button = ttk.Button(box, text="Измерить скорость VPN · 2 МиБ", style="Blink.TButton", command=self.measure_speed, state="disabled")
+        self.speed_button.pack(fill="x", pady=(6, 0))
         self.notice_label = ttk.Label(box, textvariable=self.notice, style="CardMuted.TLabel", wraplength=370, justify="left")
         self.notice_label.pack(fill="x", pady=(16, 0))
         self.captcha_card = Card(self.side)
@@ -380,6 +383,14 @@ class Blink:
         except (BrokenPipeError, OSError):
             pass
 
+    def measure_speed(self):
+        if self.proc is None or not self.routed or self.speed_pending:
+            return
+        self.speed_pending = True
+        self.speed_button.configure(state="disabled")
+        self.notice.set("Загружаем 2 МиБ через выход VPN…")
+        self.send({"command": "speed"})
+
     def stop(self):
         self.cancel_captcha()
         self.status.set("Отключение…")
@@ -465,6 +476,7 @@ class Blink:
         self.combo.configure(state="disabled" if connected or self.busy else "readonly")
         for button in self.mode_buttons:
             button.configure(state="disabled" if connected or self.busy else "normal")
+        self.speed_button.configure(state="normal" if connected and self.routed and not self.speed_pending else "disabled")
         pending = self.captcha_challenge and self.captcha_challenge["expires_at"] > time.time()
         self.captcha_button.configure(state="normal" if connected and pending and self.captcha_proc is None else "disabled")
 
@@ -532,6 +544,9 @@ class Blink:
                     if session == self.connection_generation and generation == self.captcha_generation:
                         self.captcha_note.set("Не удалось открыть проверку. Установите зависимости WebKit из пакета Blink и повторите.")
                 elif kind == "disconnected":
+                    if self.speed_pending:
+                        self.notice.set("Замер прерван")
+                    self.speed_pending = False
                     self.cancel_captcha()
                     self.proc = None
                     self.routed = False
@@ -540,6 +555,14 @@ class Blink:
                     self.detail.set("Маршруты VPN удалены; выберите профиль")
                     self.draw_ring(False)
                 elif kind == "state":
+                    if "speed" in value or value.get("speedError"):
+                        self.speed_pending = False
+                        speed = value.get("speed")
+                        if speed and self.routed:
+                            self.notice.set("VPN · {:.2f} Мбит/с · первый ответ {} мс".format(speed["mbps"], speed["responseMs"]))
+                        else:
+                            self.notice.set("Замер недоступен. Проверьте канал VPN и повторите.")
+                        continue
                     state = value.get("state", "")
                     ready = value.get("routed", False)
                     self.routed = ready

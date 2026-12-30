@@ -52,6 +52,7 @@ type Engine struct {
 	txBytes     atomic.Uint64
 	vkTransport *vkturn.Client
 	expiry      *time.Timer
+	speedCancel context.CancelFunc
 	mu          sync.Mutex
 	stack       interface {
 		Input([]byte)
@@ -249,6 +250,9 @@ func (e *Engine) Stop() {
 	e.mu.Lock()
 	stack := e.stack
 	e.stack = nil
+	if e.speedCancel != nil {
+		e.speedCancel()
+	}
 	transport := e.vkTransport
 	e.vkTransport = nil
 	if e.expiry != nil {

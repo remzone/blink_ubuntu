@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -146,6 +147,7 @@ func help() {
   blink remove ID                   Удалить профиль
   blink export ID                   Вывести секретный профиль (для резервной копии)
   blink connect ID                  Подключить VPN; Ctrl+C — отключить
+  Во время подключения введите speed для замера 2 МиБ через выход VPN.
   blink doctor                      Проверка зависимостей
   blink version
 
@@ -303,7 +305,9 @@ func connect(id string) error {
 		input := bufio.NewScanner(os.Stdin)
 		input.Buffer(make([]byte, 4096), 65536)
 		for input.Scan() {
-			if json.Valid(input.Bytes()) {
+			if strings.TrimSpace(input.Text()) == "speed" {
+				_ = send(map[string]string{"command": "speed"})
+			} else if json.Valid(input.Bytes()) {
 				_ = send(json.RawMessage(append([]byte{}, input.Bytes()...)))
 			}
 		}
@@ -501,6 +505,7 @@ func session() (result error) {
 	defer tick.Stop()
 	ready := false
 	start := time.Now()
+	var speed <-chan json.RawMessage
 	captchaID := ""
 	for {
 		if p.ExpiresAt > 0 && time.Now().Unix() >= p.ExpiresAt {
@@ -543,8 +548,33 @@ func session() (result error) {
 			return nil
 		case e = <-packetError:
 			return fmt.Errorf("TUN: %w", e)
+		case measurement := <-speed:
+			speed = nil
+			if measurement == nil {
+				_ = emit(map[string]any{"speedError": true})
+			} else {
+				_ = emit(map[string]any{"speed": measurement})
+			}
 		case c := <-commands:
 			switch c.Command {
+			case "speed":
+				if speed != nil {
+					continue
+				}
+				if !ready {
+					_ = emit(map[string]any{"speedError": true})
+					continue
+				}
+				out := make(chan json.RawMessage, 1)
+				speed = out
+				go func() {
+					result, err := engine.MeasureSpeed()
+					if err != nil {
+						out <- nil
+						return
+					}
+					out <- json.RawMessage(result)
+				}()
 			case "stop":
 				return nil
 			case "captcha":

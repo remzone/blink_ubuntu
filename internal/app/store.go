@@ -128,7 +128,7 @@ func Fetch(ctx context.Context, raw string) (string, error) {
 	}
 	origin := req.URL
 	req.Header.Set("Accept", "*/*")
-	req.Header.Set("X-Blink-Cascade", "v1,v2,direct,vk_turn,vk_video,rtc,yandex_disk,wbstream,telemost")
+	req.Header.Set("X-Blink-Cascade", "v1,v2,direct,vk_turn,vk_turn_wg,vk_video,rtc,yandex_disk,wbstream,telemost")
 	req.Header.Set("User-Agent", "Blink-Ubuntu/0.1.0")
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 5 || r.URL.Scheme != "https" || !strings.EqualFold(r.URL.Host, origin.Host) || r.URL.User != nil {
