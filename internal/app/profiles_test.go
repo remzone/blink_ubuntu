@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,5 +152,61 @@ func TestVokopRejectsDuplicateJSONKeys(t *testing.T) {
 	data = []byte(strings.Replace(string(data), `"revision":1`, `"revision":2,"revision":1`, 1))
 	if _, e := Import(string(data), time.Unix(1793300100, 0)); e == nil {
 		t.Fatal("duplicate key accepted")
+	}
+}
+
+func TestLargeSelectedSubscription(t *testing.T) {
+	raw, err := os.ReadFile("../../native/mobile/testdata/cascade-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	domains := make([]string, 1812)
+	for i := range domains {
+		domains[i] = fmt.Sprintf("d%d.example.org", i)
+	}
+	ips := make([]string, 175)
+	for i := range ips {
+		ips[i] = fmt.Sprintf("192.0.2.%d/32", i+1)
+	}
+	doc["schema"] = "vokop.subscription.v3"
+	doc["routing"] = map[string]any{"schema": "blink.routing.v1", "mode": "selected", "revision": 1, "domains": domains, "ips": ips}
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := Import(string(raw), time.Unix(1800000000, 0))
+	if err != nil || len(result.Profiles) != 3 {
+		t.Fatal("failed large policy", err)
+	}
+	p := result.Profiles[2].Routing
+	if p == nil || len(p.Domains) != len(domains) || len(p.IPs) != len(ips) {
+		t.Fatal("routing lists truncated")
+	}
+	domains[0] = domains[1]
+	raw, _ = json.Marshal(doc)
+	if _, err = Import(string(raw), time.Unix(1800000000, 0)); err == nil {
+		t.Fatal("duplicate route accepted")
+	}
+}
+
+func TestRoutingArrayBounds(t *testing.T) {
+	list := func(n int) string { return "[" + strings.Repeat("0,", n-1) + "0]" }
+	for _, key := range []string{"domains", "ips", "exclude_domains", "exclude_ips"} {
+		prefix := `{"routing":{"` + key + `":`
+		if !uniqueJSON([]byte(prefix+list(20000)+"}}")) || uniqueJSON([]byte(prefix+list(20001)+"}}")) {
+			t.Fatal(key)
+		}
+	}
+	for _, other := range []string{`{"domains":%s}`, `{"routing":{"sources":%s}}`, `{"notRouting":{"ips":%s}}`, `{"nested":{"routing":{"ips":%s}}}`, `{"routing":{"ips":[%s]}}`} {
+		if uniqueJSON([]byte(fmt.Sprintf(other, list(257)))) {
+			t.Fatal("unexpected array exception", other)
+		}
+	}
+	if uniqueJSON([]byte(`{"routing":{"ips":[],"\u0069ps":[]}}`)) {
+		t.Fatal("duplicate escaped field")
 	}
 }
