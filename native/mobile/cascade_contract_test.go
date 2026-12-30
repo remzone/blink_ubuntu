@@ -12,7 +12,7 @@ import (
 )
 
 func TestManagedCascadeImports(t *testing.T) {
-	for _, version := range []string{"legacy", "v1", "v2"} {
+	for _, version := range []string{"legacy", "v1", "v2", "transports"} {
 		t.Run(version, func(t *testing.T) {
 			raw, err := os.ReadFile("testdata/cascade-" + version + ".json")
 			if err != nil {
@@ -24,7 +24,10 @@ func TestManagedCascadeImports(t *testing.T) {
 			if json.Unmarshal(raw, &doc) != nil || len(doc.VPN) == 0 {
 				t.Fatal("empty fixture")
 			}
-			for _, src := range doc.VPN {
+			if version == "transports" && len(doc.VPN) != 7 {
+				t.Fatal("expected base VPN, one automatic and five fixed channels")
+			}
+			for index, src := range doc.VPN {
 				result, err := ImportProfiles(src)
 				if err != nil {
 					t.Fatal(err)
@@ -38,6 +41,18 @@ func TestManagedCascadeImports(t *testing.T) {
 				}
 				if version != "legacy" && strings.HasPrefix(src, "{") && parsed.Profiles[0].Kind != "cascade" {
 					t.Fatal("lost cascade")
+				}
+				if version == "transports" && index > 0 {
+					c, err := parseCascade(parsed.Profiles[0].Source)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if index == 1 && len(c.Steps) != 5 {
+						t.Fatal("missing automatic route")
+					}
+					if index > 1 && (len(c.Steps) != 1 || c.Steps[0].Type != []string{"direct", "vk_turn", "rtc", "wbstream", "telemost"}[index-2]) {
+						t.Fatal("manual route was not pinned")
+					}
 				}
 			}
 		})

@@ -102,7 +102,7 @@ class Blink:
         self.style.map("Route.Toolbutton", background=[("selected", "#30495b"), ("active", "#263e50")], foreground=[("selected", FG)])
         mode = ttk.Frame(body, style="Hero.TFrame")
         mode.pack(fill="x", pady=(0, 16))
-        for label, value in (("Обычный VPN", "vpn"), ("Через TURN", "vk")):
+        for label, value in (("VPN", "vpn"), ("TURN", "vk"), ("Транспорты", "cascade")):
             button = ttk.Radiobutton(mode, text=label, variable=self.route, value=value, style="Route.Toolbutton", command=self.filter_profiles)
             button.pack(side="left", fill="x", expand=True, padx=2)
             self.mode_buttons.append(button)
@@ -200,14 +200,14 @@ class Blink:
     def filter_profiles(self):
         previous = self.selected_id()
         query = self.search.get().casefold().strip()
-        self.filtered = [p for p in self.profiles if p["kind"] != "telegram" and (p["kind"] in ("vk", "turn")) == (self.route.get() == "vk") and query in (p["name"] + " " + p["kind"]).casefold()]
+        self.filtered = [p for p in self.profiles if p["kind"] != "telegram" and ("vk" if p["kind"] in ("vk", "turn") else "cascade" if p["kind"] == "cascade" else "vpn") == self.route.get() and query in (p["name"] + " " + p["kind"]).casefold()]
         self.combo["values"] = [p["name"] + "  ·  " + ("turn" if p["kind"] == "vk" else p["kind"]) for p in self.filtered]
         index = next((i for i, p in enumerate(self.filtered) if p["id"] == previous), 0)
         if self.filtered:
             self.combo.current(index)
         else:
             self.selection.set("")
-        self.mode_hint.set("Через TURN до вашего сервера" if self.route.get() == "vk" else "Обычный VPN · напрямую к вашему серверу")
+        self.mode_hint.set({"vk": "Через TURN до вашего сервера", "cascade": "Авто перебирает каналы. Один канал фиксирует выбор.", "vpn": "Обычный VPN · напрямую к вашему серверу"}[self.route.get()])
         self.connect_button.configure(style="Turn.TButton" if self.route.get() == "vk" else "Connect.TButton")
         self.draw_ring(self.routed)
 
@@ -495,7 +495,9 @@ class Blink:
                 kind, value = self.events.get_nowait()
                 if kind == "profiles":
                     self.profiles = value
-                    if not any(p["kind"] not in ("vk", "turn") for p in value) and any(p["kind"] in ("vk", "turn") for p in value):
+                    if value and all(p["kind"] in ("cascade", "telegram") for p in value) and any(p["kind"] == "cascade" for p in value):
+                        self.route.set("cascade")
+                    elif not any(p["kind"] not in ("vk", "turn") for p in value) and any(p["kind"] in ("vk", "turn") for p in value):
                         self.route.set("vk")
                     self.filter_profiles()
                 elif kind == "telegram_clipboard":

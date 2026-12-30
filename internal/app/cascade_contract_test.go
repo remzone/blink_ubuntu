@@ -51,3 +51,20 @@ func TestOverrideSurvivesRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestManualAndAutomaticTransports(t *testing.T) {
+	raw, e := os.ReadFile("../../native/mobile/testdata/cascade-transports.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Unix(1800000000, 0)
+	result, e := Import(string(raw), now)
+	if e != nil || len(result.Profiles) != 8 {
+		t.Fatal("expected two base profiles plus six transports", e)
+	}
+	for i, p := range result.Profiles[2:] {
+		if p.Kind != "cascade" || !strings.Contains(p.Name, []string{"Авто", "direct", "vk_turn", "rtc", "wbstream", "telemost"}[i]) {
+			t.Fatal("unexpected transport choice", i, p.Name)
+		}
+	}
+}

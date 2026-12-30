@@ -67,7 +67,7 @@ func run(args []string) error {
 			}
 			return json.NewEncoder(os.Stdout).Encode(s.Routing)
 		})
-	case "list":
+	case "list", "transports":
 		return app.WithStore(app.ConfigDir(), func(s *app.Store) error {
 			type summary struct {
 				ID   string `json:"id"`
@@ -77,6 +77,9 @@ func run(args []string) error {
 			out := []summary{}
 			for _, p := range s.Profiles {
 				kind := p.Kind
+				if args[0] == "transports" && kind != "cascade" {
+					continue
+				}
 				if kind == "telegram" && p.ExpiresAt > 0 && p.ExpiresAt <= time.Now().Unix() {
 					continue
 				}
@@ -138,6 +141,7 @@ func help() {
   blink import                      Импорт профиля/HTTPS-ссылки из stdin
   blink routing [--stdin]           Локальные правила Blink (mode, include, exclude)
   blink list                        Профили (JSON без секретов)
+  blink transports                  Каналы и каскады для blink connect <ID>
   blink refresh                     Обновить сохранённые HTTPS-подписки
   blink remove ID                   Удалить профиль
   blink export ID                   Вывести секретный профиль (для резервной копии)
