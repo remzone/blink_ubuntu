@@ -155,7 +155,7 @@ func parseCascade(raw string) (cascadeProfile, error) {
 		case "vk_turn":
 			var p VKProfile
 			if len(step.Source) != 0 || step.RoomURL != "" || step.Key != "" || step.Transport != "" ||
-				decodeVKStep(step.Profile, &p) != nil || !validUUID(p.UUID) ||
+				decodeVKStep(step.Profile, c.DNS, &p) != nil || !validUUID(p.UUID) ||
 				p.ExpiresAt < 1 || p.ExpiresAt > 253402300799 || p.Mode == "direct" || !validCascadeVK(p, v2) {
 				return c, errors.New("invalid cascade VK TURN step")
 			}
@@ -197,10 +197,20 @@ func validCascadeVK(p VKProfile, v2 bool) bool {
 	return (p.Backend == "" || p.Backend == "vless") && (p.Protocol == "" || p.Protocol == "kcp") && p.WireGuard == ""
 }
 
-func decodeVKStep(raw []byte, p *VKProfile) error {
+func decodeVKStep(raw []byte, dns string, p *VKProfile) error {
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.DisallowUnknownFields()
-	return d.Decode(p)
+	if err := d.Decode(p); err != nil {
+		return err
+	}
+	// Older panels sent the bootstrap DNS only at cascade level.
+	if p.DNSServer == "" {
+		p.DNSServer = dns
+	}
+	if net.ParseIP(p.DNSServer) == nil {
+		return errors.New("invalid VK TURN bootstrap DNS")
+	}
+	return nil
 }
 
 func validateCascadeProxy(step cascadeStep) error {
@@ -379,7 +389,7 @@ func startCascadeStep(ctx, attempt context.Context, dns string, step cascadeStep
 	switch step.Type {
 	case "vk_turn":
 		var p VKProfile
-		if err := json.Unmarshal(step.Profile, &p); err != nil {
+		if err := decodeVKStep(step.Profile, dns, &p); err != nil {
 			return nil, nil, errors.New("invalid cascade VK profile")
 		}
 		p.Routing = policy

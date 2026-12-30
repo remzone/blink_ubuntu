@@ -309,6 +309,11 @@ func (s *Store) EffectiveProfile(p Profile) (Profile, error) {
 	}
 	p.Routing = &effective
 	if p.Kind == "vk" {
+		// Supply the interface default only for this session. Keep the saved
+		// profile bytes and the stable ID of older subscriptions unchanged.
+		if vk.DNSServer == "" {
+			vk.DNSServer = "1.1.1.1"
+		}
 		vk.Routing = p.Routing
 		p.Raw, _ = json.Marshal(vk)
 	}

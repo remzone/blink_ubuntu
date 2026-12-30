@@ -26,3 +26,5 @@ SHA-256 UMD bundle: `ca80b70bf136ef5b88dfd7be571f6c80dd8612753a8ae9b7bc8a8b035f0
 ## Управляемые каскады
 
 База Android `becd7bd1164870c7053bc60c4e8e91af2038adc2`. Перенесены изменения cascade, cascade_rtc, control_http, profiles, общие фикстуры Vokop, тесты каскадов и ранее отсутствовавший WebSocket TLS тест. Перед переносом Android и Ubuntu совпадали по всем общим файлам. Отдельно проверены прежние отличия манифеста для go.mod, go.sum, engine, json_endpoints, vkturn, profiles, telegram_proxy, cascade, cascade_rtc, share/import, share/websocket_tls. Локальный subscription_paste.go сохранён и совпадает с настольным вариантом Windows.
+
+После сверки со снимком Android `31ab0ed7137173f0e4b2f1846c1c48918cc01fef` синхронизированы выбор DNS в mobile/cascade.go и проверка в mobile/cascade_contract_test.go. В трёх документах cascade-v1, cascade-v2 и cascade-transports обновлены только настройки шагов VK TURN, полученные из сериализатора Vokop. Контрольные суммы пересчитаны только для этих пяти общих файлов. Документ legacy сохранён без изменений.

@@ -210,3 +210,25 @@ func TestRoutingArrayBounds(t *testing.T) {
 		t.Fatal("duplicate escaped field")
 	}
 }
+
+func TestEffectiveTURNBootstrapDNS(t *testing.T) {
+	for _, dns := range []string{"", "9.9.9.9"} {
+		saved := `{"dnsServer":"` + dns + `","mode":"vk"}`
+		p := Profile{Kind: "vk", Raw: json.RawMessage(saved)}
+		identify(&p)
+		effective, err := (&Store{}).EffectiveProfile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v struct {
+			DNS string `json:"dnsServer"`
+		}
+		want := dns
+		if want == "" {
+			want = "1.1.1.1"
+		}
+		if json.Unmarshal(effective.Raw, &v) != nil || v.DNS != want || string(p.Raw) != saved || effective.ID != p.ID {
+			t.Fatal("session DNS or stored identity changed")
+		}
+	}
+}

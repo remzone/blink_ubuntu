@@ -159,3 +159,28 @@ func TestCascadeLateSuccessAndRecovery(t *testing.T) {
 		}
 	})
 }
+
+func TestCascadeTURNBootstrapDNS(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{}`, "127.0.0.1"},
+		{`{"dnsServer":"9.9.9.9"}`, "9.9.9.9"},
+		{`{"dnsServer":"not-an-ip"}`, ""},
+	} {
+		var p VKProfile
+		err := decodeVKStep([]byte(tc.raw), "127.0.0.1", &p)
+		if (err == nil) != (tc.want != "") || (err == nil && p.DNSServer != tc.want) {
+			t.Fatal("wrong DNS selection")
+		}
+	}
+	// Exercise the real native engine with a legacy step. No socket may leave this test.
+	raw, _ := json.Marshal(VKProfile{UUID: "00000000-0000-4000-8000-000000000001", PeerHost: "203.0.113.10", PeerPort: 56000, VKCallURL: "https://vk.com/call/join/TEST_ONLY", Streams: 1, ExpiresAt: time.Now().Unix() + 60})
+	ctx := t.Context()
+	e, _, err := startCascadeStep(ctx, ctx, "127.0.0.1", cascadeStep{Type: "vk_turn", Profile: raw}, nil, &fakeSink{}, denyAllSockets{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Stop()
+	if e.Status() != "connecting" {
+		t.Fatal("unverified VK step must remain connecting")
+	}
+}
