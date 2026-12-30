@@ -41,6 +41,7 @@ func FetchPanelControl(raw string, protector Protector) (string, error) {
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	request, _ := http.NewRequest("GET", u.String(), nil)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("X-Blink-Cascade", cascadeCapabilities)
 	request.Header.Set("Cache-Control", "no-store")
 	request.Header.Set("User-Agent", "Blink-routing/1.0")
 	response, e := client.Do(request)

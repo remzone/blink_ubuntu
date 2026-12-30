@@ -52,6 +52,21 @@ func run(args []string) error {
 		return doctor()
 	case "import":
 		return importCommand(args[1:])
+	case "routing":
+		return app.WithStore(app.ConfigDir(), func(s *app.Store) error {
+			if len(args) == 2 && args[1] == "--stdin" {
+				raw, err := io.ReadAll(io.LimitReader(os.Stdin, 131073))
+				if err != nil || len(raw) > 131072 || json.Unmarshal(raw, &s.Routing) != nil {
+					return errors.New("неверный формат правил")
+				}
+				if _, err = s.EffectiveProfile(app.Profile{}); err != nil {
+					return err
+				}
+			} else if len(args) != 1 {
+				return errors.New("используйте routing или routing --stdin")
+			}
+			return json.NewEncoder(os.Stdout).Encode(s.Routing)
+		})
 	case "list":
 		return app.WithStore(app.ConfigDir(), func(s *app.Store) error {
 			type summary struct {
@@ -82,7 +97,11 @@ func run(args []string) error {
 					if p.Kind == "telegram" && p.ExpiresAt > 0 && p.ExpiresAt <= time.Now().Unix() {
 						return errors.New("прокси недоступен, обновите подписку")
 					}
-					return json.NewEncoder(os.Stdout).Encode(p)
+					effective, err := s.EffectiveProfile(p)
+					if err != nil {
+						return err
+					}
+					return json.NewEncoder(os.Stdout).Encode(effective)
 				}
 			}
 			return errors.New("профиль не найден")
@@ -117,6 +136,7 @@ func help() {
   blink captcha                     Окно проверки подключения, JSON challenge по stdin
   blink import --file PATH          Импорт файла
   blink import                      Импорт профиля/HTTPS-ссылки из stdin
+  blink routing [--stdin]           Локальные правила Blink (mode, include, exclude)
   blink list                        Профили (JSON без секретов)
   blink refresh                     Обновить сохранённые HTTPS-подписки
   blink remove ID                   Удалить профиль
@@ -222,8 +242,9 @@ func connect(id string) error {
 	if e := app.WithStore(app.ConfigDir(), func(s *app.Store) error {
 		for _, p := range s.Profiles {
 			if p.ID == id {
-				profile = p
-				return nil
+				var err error
+				profile, err = s.EffectiveProfile(p)
+				return err
 			}
 		}
 		return errors.New("профиль не найден")
@@ -424,7 +445,11 @@ func session() (result error) {
 	if p.Kind == "vk" {
 		engine, e = mobile.StartVK(string(p.Raw), tun, network.Protector{})
 	} else {
-		engine, e = mobile.StartProfile(string(p.Raw), tun, network.Protector{})
+		policy, err := json.Marshal(p.Routing)
+		if err != nil {
+			return err
+		}
+		engine, e = mobile.StartProfileRouted(string(p.Raw), string(policy), tun, network.Protector{})
 	}
 	if e != nil {
 		return e
@@ -474,6 +499,9 @@ func session() (result error) {
 	start := time.Now()
 	captchaID := ""
 	for {
+		if p.ExpiresAt > 0 && time.Now().Unix() >= p.ExpiresAt {
+			return errors.New("срок действия профиля истёк")
+		}
 		state := engine.Status()
 		if (state == "running" || state == "ready") && !ready {
 			if e = netSession.Apply(plan); e != nil {
@@ -482,7 +510,7 @@ func session() (result error) {
 			ready = true
 			startPackets()
 		}
-		event := map[string]any{"state": state, "routed": ready, "stats": json.RawMessage(engine.StatsJSON())}
+		event := map[string]any{"state": state, "routed": ready && (state == "running" || state == "ready"), "channel": engine.ChannelStatus(), "stats": json.RawMessage(engine.StatsJSON())}
 		if raw := engine.CaptchaJSON(); raw != "{}" {
 			var c map[string]any
 			if json.Unmarshal([]byte(raw), &c) == nil {

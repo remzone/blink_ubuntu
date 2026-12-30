@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,16 +23,29 @@ import (
 )
 
 const cascadeSchema = "blink.cascade.v1"
+const cascadeSchemaV2 = "blink.cascade.v2"
+const cascadeCapabilities = "v1,v2,direct,vk_turn,vk_video,rtc,yandex_disk,wbstream,telemost"
+
+var channelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
+var conferenceURL = map[string]*regexp.Regexp{
+	"telemost": regexp.MustCompile(`^https://telemost\.yandex\.ru/j/[0-9]{6,32}$`),
+	"wbstream": regexp.MustCompile(`^https://stream\.wb\.ru/room/[A-Za-z0-9_-]{1,128}$`),
+}
+
+func isCascade(schema string) bool { return schema == cascadeSchema || schema == cascadeSchemaV2 }
 
 type cascadeProfile struct {
-	Schema   string        `json:"schema"`
-	Name     string        `json:"name"`
-	ProbeURL string        `json:"probe_url"`
-	DNS      string        `json:"bootstrap_dns,omitempty"`
-	Steps    []cascadeStep `json:"steps"`
+	ExpiresAt int64         `json:"expires_at,omitempty"`
+	Schema    string        `json:"schema"`
+	Name      string        `json:"name"`
+	ProbeURL  string        `json:"probe_url"`
+	DNS       string        `json:"bootstrap_dns,omitempty"`
+	Steps     []cascadeStep `json:"steps"`
 }
 
 type cascadeStep struct {
+	ChannelID string          `json:"channel_id,omitempty"`
+	NodeID    string          `json:"node_id,omitempty"`
 	Type      string          `json:"type"`
 	Source    json.RawMessage `json:"source,omitempty"`
 	Profile   json.RawMessage `json:"profile,omitempty"`
@@ -67,7 +82,7 @@ func parseCascade(raw string) (cascadeProfile, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if len(raw) > 1048576 || !uniqueProfileJSON([]byte(raw)) || decoder.Decode(&c) != nil ||
-		c.Schema != cascadeSchema || !cascadeHTTPS(c.ProbeURL) || len(c.Steps) < 1 || len(c.Steps) > 5 {
+		!isCascade(c.Schema) || !cascadeHTTPS(c.ProbeURL) || len(c.Steps) < 1 || len(c.Steps) > 5 {
 		return c, errors.New("invalid Blink cascade")
 	}
 	if c.DNS == "" {
@@ -76,15 +91,62 @@ func parseCascade(raw string) (cascadeProfile, error) {
 	if net.ParseIP(c.DNS) == nil {
 		return c, errors.New("cascade bootstrap DNS must be an IP address")
 	}
+	v2 := c.Schema == cascadeSchemaV2
+	if v2 {
+		if c.ExpiresAt <= time.Now().Unix() || c.ExpiresAt > 253402300799 {
+			return c, errors.New("cascade has expired or has an invalid lifetime")
+		}
+	} else {
+		// v1 must reject even empty v2-only fields (including explicit null).
+		var legacy struct {
+			Steps []map[string]json.RawMessage `json:"steps"`
+		}
+		var header map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(raw), &header)
+		_ = json.Unmarshal([]byte(raw), &legacy)
+		for key := range header {
+			switch key {
+			case "steps", "schema", "name", "probe_url", "bootstrap_dns":
+			default:
+				return c, errors.New("unknown v1 cascade field")
+			}
+		}
+		for _, fields := range legacy.Steps {
+			for key := range fields {
+				switch key {
+				case "type", "source", "profile", "room_url", "key", "transport":
+				default:
+					return c, errors.New("unknown v1 step field")
+				}
+			}
+		}
+	}
+	budget := 0
+	for _, s := range c.Steps {
+		budget += 22
+		if s.Type == "yandex_disk" {
+			budget += 8
+		}
+	}
+	if budget > 120 {
+		return c, errors.New("cascade attempts exceed the connection budget")
+	}
 	seen := make(map[string]bool, len(c.Steps))
 	for _, step := range c.Steps {
-		if seen[step.Type] {
+		id := step.Type
+		if v2 {
+			if !channelIDPattern.MatchString(step.ChannelID) || !channelIDPattern.MatchString(step.NodeID) {
+				return c, errors.New("invalid cascade channel or node")
+			}
+			id = step.ChannelID
+		}
+		if seen[id] {
 			return c, errors.New("duplicate cascade transport")
 		}
-		seen[step.Type] = true
+		seen[id] = true
 		switch step.Type {
 		case "direct", "yandex_disk":
-			if len(step.Profile) != 0 || step.RoomURL != "" || step.Key != "" || step.Transport != "" || profileSchema(step.proxySource()) == cascadeSchema {
+			if len(step.Profile) != 0 || step.RoomURL != "" || step.Key != "" || step.Transport != "" || isCascade(profileSchema(strings.TrimPrefix(strings.TrimSpace(step.proxySource()), "\ufeff"))) {
 				return c, errors.New("invalid cascade proxy step")
 			}
 			if err := validateCascadeProxy(step); err != nil {
@@ -93,18 +155,21 @@ func parseCascade(raw string) (cascadeProfile, error) {
 		case "vk_turn":
 			var p VKProfile
 			if len(step.Source) != 0 || step.RoomURL != "" || step.Key != "" || step.Transport != "" ||
-				json.Unmarshal(step.Profile, &p) != nil || !validUUID(p.UUID) ||
+				decodeVKStep(step.Profile, &p) != nil || !validUUID(p.UUID) ||
 				p.ExpiresAt < 1 || p.ExpiresAt > 253402300799 || p.Mode == "direct" ||
 				(p.Backend != "" && p.Backend != "vless") || (p.Protocol != "" && p.Protocol != "kcp") {
 				return c, errors.New("invalid cascade VK TURN step")
 			}
-		case "vk_video", "rtc":
+		case "vk_video", "rtc", "wbstream", "telemost":
+			if pattern := conferenceURL[step.Type]; pattern != nil && (!v2 || !pattern.MatchString(step.RoomURL)) {
+				return c, errors.New("invalid conference room")
+			}
 			key, err := hex.DecodeString(step.Key)
 			if len(step.Source) != 0 || len(step.Profile) != 0 || err != nil || len(key) != 32 || !cascadeHTTPS(step.RoomURL) {
 				return c, errors.New("invalid cascade WebRTC step")
 			}
 			if step.Transport != "" && step.Transport != "vp8channel" &&
-				(step.Type != "rtc" || step.Transport != "datachannel") {
+				(step.Type == "vk_video" || step.Transport != "datachannel") {
 				return c, errors.New("unsupported WebRTC transport")
 			}
 			if step.Type == "vk_video" {
@@ -122,8 +187,18 @@ func parseCascade(raw string) (cascadeProfile, error) {
 	return c, nil
 }
 
+func decodeVKStep(raw []byte, p *VKProfile) error {
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	return d.Decode(p)
+}
+
 func validateCascadeProxy(step cascadeStep) error {
-	p, err := importProfile(step.proxySource())
+	source := strings.TrimSpace(step.proxySource())
+	if strings.HasPrefix(source, "{") && profileSchema(source) != "" {
+		return errors.New("nested profile not allowed")
+	}
+	p, err := importProfile(source)
 	if err != nil || (p.Kind != "xray" && p.Kind != "xray-json") {
 		return errors.New("cascade requires an Xray proxy profile")
 	}
@@ -196,6 +271,7 @@ type cascadeEngine struct {
 	current *Engine
 	ready   bool
 	kind    string
+	attempt string
 	cancel  context.CancelFunc
 	done    chan struct{}
 }
@@ -218,6 +294,8 @@ func startCascade(p ImportedProfile, policy *RoutingPolicy, sink PacketWriter, p
 	return &Engine{cascade: c}, nil
 }
 
+type cascadeStarter func(context.Context, context.Context, string, cascadeStep, *RoutingPolicy, PacketWriter, Protector) (*Engine, func(), error)
+
 func (c *cascadeEngine) run(ctx context.Context, p cascadeProfile, policy *RoutingPolicy, sink PacketWriter, protector Protector) {
 	defer func() {
 		engineStart.Lock()
@@ -225,7 +303,25 @@ func (c *cascadeEngine) run(ctx context.Context, p cascadeProfile, policy *Routi
 		engineStart.Unlock()
 		close(c.done)
 	}()
-	for _, step := range p.Steps {
+	c.selectChannel(ctx, p, policy, sink, protector, startCascadeStep, waitCascadeRoute, monitorCascadeRoute)
+}
+
+// selectChannel owns every attempt, including cleanup. A ready session does
+// not consume the next recovery window. An attempt can never reset its budget.
+func (c *cascadeEngine) selectChannel(ctx context.Context, p cascadeProfile, policy *RoutingPolicy, sink PacketWriter, protector Protector, start cascadeStarter, wait func(context.Context, *Engine, string) bool, monitor func(context.Context, *Engine, string)) {
+	deadline := time.Now().Add(135 * time.Second)
+	if p.ExpiresAt > 0 {
+		expiring, cancel := context.WithDeadline(ctx, time.Unix(p.ExpiresAt, 0))
+		defer cancel()
+		ctx = expiring
+	}
+	for index, step := range p.Steps {
+		c.mu.Lock()
+		c.attempt = fmt.Sprintf("%d/%d · %s", index+1, len(p.Steps), step.Type)
+		if step.ChannelID != "" {
+			c.attempt += " · " + step.ChannelID + " @ " + step.NodeID
+		}
+		c.mu.Unlock()
 		if ctx.Err() != nil {
 			break
 		}
@@ -233,18 +329,22 @@ func (c *cascadeEngine) run(ctx context.Context, p cascadeProfile, policy *Routi
 		if step.Type == "yandex_disk" {
 			budget = 30 * time.Second
 		}
-		attempt, cancel := context.WithTimeout(ctx, budget)
-		engine, cleanup, err := startCascadeStep(ctx, attempt, p.DNS, step, policy, sink, protector)
+		if !time.Now().Before(deadline) {
+			return
+		}
+		attempt, cancel := context.WithDeadline(ctx, minTime(deadline, time.Now().Add(budget)))
+		engine, cleanup, err := start(ctx, attempt, p.DNS, step, policy, sink, protector)
 		if err == nil {
 			c.mu.Lock()
 			c.current = engine
 			c.mu.Unlock()
-			if waitCascadeRoute(attempt, engine, p.ProbeURL) {
+			if wait(attempt, engine, p.ProbeURL) && attempt.Err() == nil {
 				c.mu.Lock()
 				c.ready, c.kind = true, step.Type
 				c.mu.Unlock()
 				cancel()
-				monitorCascadeRoute(ctx, engine, p.ProbeURL)
+				monitor(ctx, engine, p.ProbeURL)
+				deadline = time.Now().Add(135 * time.Second)
 			}
 			c.mu.Lock()
 			c.ready, c.current, c.kind = false, nil, ""
@@ -256,6 +356,13 @@ func (c *cascadeEngine) run(ctx context.Context, p cascadeProfile, policy *Routi
 			cleanup()
 		}
 	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func startCascadeStep(ctx, attempt context.Context, dns string, step cascadeStep, policy *RoutingPolicy, sink PacketWriter, protector Protector) (*Engine, func(), error) {
@@ -270,7 +377,7 @@ func startCascadeStep(ctx, attempt context.Context, dns string, step cascadeStep
 		raw, _ := json.Marshal(p)
 		e, err := startVK(string(raw), sink, protector)
 		return e, nil, err
-	case "vk_video", "rtc":
+	case "vk_video", "rtc", "wbstream", "telemost":
 		return startCascadeRTC(ctx, attempt, dns, step, policy, sink, protector)
 	default:
 		p, err := ImportProfile(step.proxySource())
@@ -321,6 +428,16 @@ func cascadeResolver(ctx context.Context, dns string, protector Protector) func(
 	}
 }
 
+// ChannelStatus returns bounded identifiers and an attempt counter, never endpoint data.
+func (e *Engine) ChannelStatus() string {
+	if e.cascade == nil {
+		return ""
+	}
+	e.cascade.mu.Lock()
+	defer e.cascade.mu.Unlock()
+	return e.cascade.attempt
+}
+
 // ActiveTransport returns a fixed transport identifier without profile data.
 func (e *Engine) ActiveTransport() string {
 	if e.cascade == nil {
@@ -362,7 +479,7 @@ func waitCascadeRoute(ctx context.Context, e *Engine, target string) bool {
 		case "stopped", "captcha_required":
 			return false
 		case "running", "ready":
-			if probeCascadeRoute(ctx, e, target) == nil {
+			if probeCascadeRoute(ctx, e, target) == nil && ctx.Err() == nil {
 				return true
 			}
 		}
@@ -375,6 +492,10 @@ func waitCascadeRoute(ctx context.Context, e *Engine, target string) bool {
 }
 
 func monitorCascadeRoute(ctx context.Context, e *Engine, target string) {
+	monitorChannel(ctx, e.Status, func() bool { return probeCascadeRoute(ctx, e, target) == nil })
+}
+
+func monitorChannel(ctx context.Context, status func() string, probe func() bool) {
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
 	failures := 0
@@ -383,10 +504,10 @@ func monitorCascadeRoute(ctx context.Context, e *Engine, target string) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if e.Status() == "stopped" {
+			if status() == "stopped" {
 				return
 			}
-			if probeCascadeRoute(ctx, e, target) == nil {
+			if probe() {
 				failures = 0
 			} else {
 				failures++

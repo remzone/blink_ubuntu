@@ -21,13 +21,14 @@ import (
 const Limit = 1048576
 
 type Profile struct {
-	ExpiresAt int64           `json:"expires_at,omitempty"`
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Kind      string          `json:"kind"`
-	Raw       json.RawMessage `json:"raw"`
-	Feed      string          `json:"feed,omitempty"`
-	Revision  int64           `json:"revision,omitempty"`
+	Routing   *mobile.RoutingPolicy `json:"routing,omitempty"`
+	ExpiresAt int64                 `json:"expires_at,omitempty"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
+	Kind      string                `json:"kind"`
+	Raw       json.RawMessage       `json:"raw"`
+	Feed      string                `json:"feed,omitempty"`
+	Revision  int64                 `json:"revision,omitempty"`
 }
 type ImportResult struct {
 	Profiles []Profile         `json:"profiles"`
@@ -130,7 +131,11 @@ func importVokop(data string, now time.Time) (ImportResult, error) {
 			return ImportResult{}, bad
 		}
 	}
-	if len(s.TelegramProxies)+len(s.VPNProfiles) > 128 {
+	extraBytes := 0
+	for _, item := range append(s.VPNProfiles[:len(s.VPNProfiles):len(s.VPNProfiles)], s.TelegramProxies...) {
+		extraBytes += len(item)
+	}
+	if len(s.TelegramProxies)+len(s.VPNProfiles) > 128 || extraBytes > 524288 {
 		return ImportResult{}, bad
 	}
 	if s.Schema == "vokop.subscription.v3" && (s.Routing == nil || s.Routing.Mode != "selected") {
@@ -210,16 +215,17 @@ func importVokop(data string, now time.Time) (ImportResult, error) {
 			s.TelegramProxies = append(s.TelegramProxies, source)
 			continue
 		}
+		if strings.Contains(source, "vokop.subscription.") {
+			return ImportResult{}, bad
+		}
 		r, err := Import(source, now)
-		if err != nil {
-			result.Rejected = append(result.Rejected, json.RawMessage(`{"reason":"unsupported linked VPN profile"}`))
-			continue
+		if err != nil || len(r.Rejected) > 0 || len(result.Profiles)+len(r.Profiles) > 1024 {
+			return ImportResult{}, bad
 		}
 		for _, p := range r.Profiles {
 			p.Revision = s.Revision
-			if p.Kind == "telegram" {
-				p.ExpiresAt = s.Expires
-			}
+			p.ExpiresAt = s.Expires
+			p.Routing = s.Routing
 			result.Profiles = append(result.Profiles, p)
 		}
 	}
@@ -263,7 +269,60 @@ func validPeer(s string) bool {
 	}
 	return true
 }
+
+type RoutingOverride struct {
+	Mode    string `json:"mode"`
+	Include string `json:"include"`
+	Exclude string `json:"exclude"`
+}
+
+// EffectiveProfile merges a copy just before connection. Never write the compiled
+// override back over the managed profile or apply it to a Telegram link.
+func (s *Store) EffectiveProfile(p Profile) (Profile, error) {
+	if p.Kind == "telegram" {
+		return p, nil
+	}
+	var vk mobile.VKProfile
+	if p.Kind == "vk" {
+		if json.Unmarshal(p.Raw, &vk) != nil {
+			return p, errors.New("неверный профиль TURN")
+		}
+		p.Routing = vk.Routing
+	}
+	server, _ := json.Marshal(p.Routing)
+	local, _ := json.Marshal(s.Routing)
+	raw, err := mobile.MergeRoutingPolicy(string(server), string(local))
+	if err != nil {
+		return p, err
+	}
+	var effective mobile.RoutingPolicy
+	if json.Unmarshal([]byte(raw), &effective) != nil {
+		return p, errors.New("неверная политика")
+	}
+	if effective.Mode == "all" && (len(effective.ExcludeIPs) > 0 || len(effective.ExcludeDomains) > 0) {
+		effective.Mode = "selected"
+		effective.Domains = nil
+		effective.IPs = []string{"0.0.0.0/1", "128.0.0.0/1"}
+		if err := effective.Validate(); err != nil {
+			return p, err
+		}
+	}
+	p.Routing = &effective
+	if p.Kind == "vk" {
+		vk.Routing = p.Routing
+		p.Raw, _ = json.Marshal(vk)
+	}
+	return p, nil
+}
 func (p Profile) Validate() error {
+	if p.ExpiresAt > 0 && p.ExpiresAt <= time.Now().Unix() {
+		return errors.New("срок действия профиля истёк")
+	}
+	if p.Routing != nil {
+		if err := p.Routing.Validate(); err != nil {
+			return err
+		}
+	}
 	if p.Kind == "vk" {
 		var v mobile.VKProfile
 		if json.Unmarshal(p.Raw, &v) != nil || v.Mode != "vk" || v.ExpiresAt <= time.Now().Unix() {

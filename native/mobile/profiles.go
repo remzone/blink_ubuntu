@@ -83,7 +83,7 @@ func importProfile(source string) (ImportedProfile, error) {
 		return p, nil
 	}
 	if strings.HasPrefix(source, "{") {
-		if profileSchema(source) == cascadeSchema {
+		if isCascade(profileSchema(source)) {
 			config, err := parseCascade(source)
 			if err != nil {
 				return p, err

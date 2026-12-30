@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 
 	rtcmobile "github.com/openlibrecommunity/olcrtc/mobile"
 	rtcclient "github.com/openlibrecommunity/olcrtc/pkg/olcrtc/client"
@@ -30,6 +31,12 @@ func startCascadeRTC(lifetime, attempt context.Context, dns string, step cascade
 		Provider: "jitsi", Transport: "vp8channel", RoomURL: step.RoomURL, KeyHex: step.Key,
 		LocalAddr: "127.0.0.1:0", SOCKSUser: username, SOCKSPass: password,
 		DNSServer: net.JoinHostPort(dns, "53"), EndOnEmptyRoom: true,
+	}
+	if step.Type == "telemost" || step.Type == "wbstream" {
+		cfg.Provider = step.Type
+		if step.Type == "wbstream" {
+			cfg.RoomURL = strings.TrimPrefix(step.RoomURL, "https://stream.wb.ru/room/")
+		}
 	}
 	if step.Type == "vk_video" {
 		cfg.Provider, cfg.Transport = "vkcalls", "vp8channel"

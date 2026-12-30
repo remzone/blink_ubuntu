@@ -22,3 +22,7 @@
 SHA-512 npm-архива проверен перед переносом: `4SRSVQOGYc5CXmduS5uCJhDuLgNgbYKqIflzE5BorDy8sOTkiSlGMKr7qTqjrm+x8km1RWzJEpLD6WKlnbTLEg==` (base64).
 
 SHA-256 UMD bundle: `ca80b70bf136ef5b88dfd7be571f6c80dd8612753a8ae9b7bc8a8b035f0adc4c`. Дополнительная JS-зависимость mitt включена в опубликованный UMD SDK. Собственные captcha_shell.js и desktop bridge находятся под GPL-3.0-only.
+
+## Управляемые каскады
+
+База Android `becd7bd1164870c7053bc60c4e8e91af2038adc2`. Перенесены изменения cascade, cascade_rtc, control_http, profiles, общие фикстуры Vokop, тесты каскадов и ранее отсутствовавший WebSocket TLS тест. Перед переносом Android и Ubuntu совпадали по всем общим файлам. Отдельно проверены прежние отличия манифеста для go.mod, go.sum, engine, json_endpoints, vkturn, profiles, telegram_proxy, cascade, cascade_rtc, share/import, share/websocket_tls. Локальный subscription_paste.go сохранён и совпадает с настольным вариантом Windows.

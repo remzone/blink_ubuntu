@@ -127,7 +127,7 @@ class Blink:
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1)
         self.action_buttons = []
-        for i, (label, fn) in enumerate((("+  Добавить", self.paste), ("Из файла", self.import_file), ("Обновить", self.refresh), ("Удалить", self.remove), ("Telegram-прокси", self.show_telegram_proxies))):
+        for i, (label, fn) in enumerate((("+  Добавить", self.paste), ("Из файла", self.import_file), ("Обновить", self.refresh), ("Удалить", self.remove), ("Telegram-прокси", self.show_telegram_proxies), ("Маршрутизация", self.routing_dialog))):
             button = ttk.Button(grid, text=label, style="Blink.TButton", command=fn)
             button.grid(row=i//2, column=i%2, sticky="ew", padx=(0, 5) if i%2 == 0 else (5, 0), pady=5)
             self.action_buttons.append(button)
@@ -214,6 +214,39 @@ class Blink:
     def selected_id(self):
         i = self.combo.current()
         return self.filtered[i]["id"] if 0 <= i < len(self.filtered) else None
+
+    def routing_dialog(self):
+        try:
+            rules = self.invoke(["routing"])
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            self.events.put(("error", str(exc)))
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Маршрутизация Blink")
+        win.columnconfigure(0, weight=1)
+        mode = ttk.Combobox(win, state="readonly", values=("По подписке", "Весь трафик", "По списку"))
+        modes = ("inherit", "all", "selected")
+        mode.current(modes.index(rules.get("mode") or "inherit"))
+        mode.grid(row=0, column=0, padx=16, pady=12, sticky="ew")
+        fields = {}
+        for i, (name, title) in enumerate((("include", "Через VPN · домены, IP и CIDR"), ("exclude", "Всегда напрямую · исключения имеют приоритет"))):
+            ttk.Label(win, text=title).grid(row=1+2*i, column=0, padx=16, sticky="w")
+            field = tk.Text(win, height=6, width=48)
+            field.insert("1.0", rules.get(name, ""))
+            field.grid(row=2+2*i, column=0, sticky="nsew", padx=16, pady=6)
+            win.rowconfigure(2+2*i, weight=1)
+            fields[name] = field
+        problem = tk.StringVar()
+        ttk.Label(win, textvariable=problem, wraplength=360).grid(row=5, column=0)
+        def save():
+            local = {name: field.get("1.0", "end-1c") for name, field in fields.items()}
+            local["mode"] = modes[mode.current()]
+            try:
+                self.invoke(["routing", "--stdin"], json.dumps(local))
+                win.destroy()
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+                problem.set(str(exc))
+        ttk.Button(win, text="Сохранить для следующего подключения", command=save).grid(row=6, column=0, padx=16, pady=12)
 
     def show_telegram_proxies(self):
         proxies = [profile for profile in self.profiles if profile["kind"] == "telegram"]
@@ -514,7 +547,9 @@ class Blink:
                         self.captcha_note.set("Проверка принята. Продолжаем подключение…" if value["captcha_accepted"] else "Сервер отклонил результат или проверка устарела.")
                     stats = value.get("stats", {})
                     transferred = "↑ {:.1f} МиБ  ↓ {:.1f} МиБ".format(stats.get("tx", 0) / 1048576, stats.get("rx", 0) / 1048576)
-                    self.detail.set(transferred + " · локальная сеть доступна" if ready else "Ожидание транспорта: " + state)
+                    channel = value.get("channel", "")
+                    detail = transferred if ready else "Ожидание транспорта"
+                    self.detail.set(detail + " · " + (channel or state))
                     self.draw_ring(ready)
                     if "captcha" in value and not self.closing:
                         self.captcha(value["captcha"])
